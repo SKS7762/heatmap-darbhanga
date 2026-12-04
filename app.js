@@ -197,7 +197,7 @@
     const t = currentTime();
     ui.hourLabel.textContent = hourText(t.hour);
     if (t.isNow) { ui.hour.value = t.hour; ui.day.value = t.dow; }
-    lastPoints = buildPoints();
+    lastPoints = buildRangePoints();
     heat.setLatLngs(lastPoints);
     renderHotspots();
     renderObservations();
@@ -613,7 +613,7 @@ out geom qt;`;
     onAdd() {
       const b = L.DomUtil.create("a", "leaflet-bar locate-btn");
       b.href = "#"; b.title = "Show my location"; b.innerHTML = "&#9678;";
-      L.DomEvent.on(b, "click", (e) => { L.DomEvent.stop(e); locateMe(); });
+      L.DomEvent.on(b, "click", (e) => { L.DomEvent.stop(e); if (myPos) { map.setView(myPos, 16); showSpot(myPos[0], myPos[1]); } else { followed = false; setLive(); } });
       return b;
     },
   });
@@ -634,43 +634,142 @@ out geom qt;`;
     }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
   }
 
-  // ---------- on-map legend + quick time buttons ----------
+  // ---------- time modes, live mode, legend, onboarding, auto-update ----------
+  const APP_VERSION = "4";
+  const PRESETS = { morning: [7, 11, "Morning"], afternoon: [12, 16, "Afternoon"], evening: [17, 21, "Evening"], night: [22, 5, "Night"] };
+  let range = null; // { from, to, label } when previewing a time range
+  let liveWatch = null, meAcc = null, myPos = null, followed = false, geoMsg = "";
+  const hoursIn = (a, b) => { const out = []; for (let h = a; ; h = (h + 1) % 24) { out.push(h); if (h === b || out.length >= 24) break; } return out; };
+
+  // Average heat over every hour in the chosen range.
+  function buildRangePoints() {
+    if (!range || ui.now.checked) return buildPoints();
+    const hrs = hoursIn(range.from, range.to), acc = new Map(), keep = ui.hour.value;
+    for (const h of hrs) {
+      ui.hour.value = h;
+      for (const [la, lo, v] of buildPoints()) { const k = la + "," + lo, e = acc.get(k); if (e) e[2] += v; else acc.set(k, [la, lo, v]); }
+    }
+    ui.hour.value = keep;
+    return [...acc.values()].map((p) => [p[0], p[1], p[2] / hrs.length]);
+  }
+
+  function setLive() {
+    range = null; ui.now.checked = true; ui.timeControls.classList.add("disabled");
+    startGeo(); render();
+  }
+  function setPreset(key) {
+    const [from, to, label] = PRESETS[key];
+    range = { from, to, label }; ui.now.checked = false; ui.hour.value = from; ui.day.value = new Date().getDay();
+    ui.timeControls.classList.remove("disabled"); syncRangeInputs(); render();
+  }
+  function startGeo() {
+    if (liveWatch != null || !navigator.geolocation) return;
+    liveWatch = navigator.geolocation.watchPosition((pos) => {
+      const { latitude: la, longitude: lo, accuracy } = pos.coords;
+      myPos = [la, lo]; geoMsg = "";
+      if (meMarker) meMarker.setLatLng(myPos);
+      else meMarker = L.marker(myPos, { icon: L.divIcon({ className: "", html: '<div class="me-dot"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }), zIndexOffset: 1000 }).addTo(map);
+      if (meAcc) meAcc.setLatLng(myPos).setRadius(accuracy);
+      else meAcc = L.circle(myPos, { radius: accuracy, color: "#2563eb", weight: 1, fillOpacity: 0.08, interactive: false }).addTo(map);
+      if (!followed) { followed = true; map.setView(myPos, 16); }
+      updateLegend();
+    }, (err) => {
+      navigator.geolocation.clearWatch(liveWatch); liveWatch = null; myPos = null;
+      geoMsg = "Location is off (" + err.message + "). iPhone: Settings > Privacy > Location Services > Safari Websites > While Using.";
+      updateLegend();
+    }, { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
+  }
+
+  // custom range pickers (always usable)
+  const rangeBox = document.createElement("div");
+  rangeBox.className = "range-box";
+  const hourOpts = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${hourText(h)}</option>`).join("");
+  rangeBox.innerHTML = `<label>Custom range from <select id="rFrom">${hourOpts}</select></label><label>to <select id="rTo">${hourOpts}</select></label>`;
+  ui.timeControls.after(rangeBox);
+  const rFrom = $("rFrom"), rTo = $("rTo");
+  rFrom.value = 17; rTo.value = 20;
+  function syncRangeInputs() { if (range) { rFrom.value = range.from; rTo.value = range.to; } }
+  const onRange = () => { range = { from: +rFrom.value, to: +rTo.value, label: "Custom" }; ui.now.checked = false; ui.hour.value = range.from; ui.timeControls.classList.remove("disabled"); render(); };
+  rFrom.onchange = onRange; rTo.onchange = onRange;
+  ui.hour.oninput = () => { range = null; render(); };
+  ui.now.onchange = () => { if (ui.now.checked) setLive(); else { ui.timeControls.classList.remove("disabled"); render(); } };
+
   const Legend = L.Control.extend({
     options: { position: "topright" },
     onAdd() {
       const d = L.DomUtil.create("div", "map-legend");
-      d.innerHTML = `<div class="ml-title">Traffic <span id="mlTime"></span></div>
+      d.innerHTML = `<div class="ml-title"><span id="mlMode"></span><button type="button" class="ml-help" data-a="help" aria-label="Help">?</button></div>
         <div class="ml-bar"></div><div class="ml-scale"><span>Light</span><span>Heavy</span></div>
-        <div class="ml-chips">${[["Now", -1], ["9 AM", 9], ["1 PM", 13], ["6 PM", 18]].map(([t, h]) => `<button type="button" data-h="${h}">${t}</button>`).join("")}</div>
-        <div class="ml-note" id="mlNote"></div>`;
+        <div class="ml-chips"><button type="button" data-a="live">Live</button>${Object.entries(PRESETS).map(([k, p]) => `<button type="button" data-a="${k}">${p[2]}</button>`).join("")}<button type="button" data-a="custom">Custom</button></div>
+        <div class="ml-note" id="mlMe"></div>`;
       L.DomEvent.disableClickPropagation(d);
+      L.DomEvent.disableScrollPropagation(d);
       d.addEventListener("click", (e) => {
-        const h = e.target.dataset.h;
-        if (h == null) return;
-        if (+h < 0) ui.now.checked = true;
-        else { ui.now.checked = false; ui.hour.value = h; ui.day.value = new Date().getDay(); }
-        ui.timeControls.classList.toggle("disabled", ui.now.checked);
-        render();
+        const a = e.target.dataset.a;
+        if (!a) return;
+        if (a === "live") setLive();
+        else if (a === "help") showOnboarding();
+        else if (a === "custom") { openSheet(); if (isPhone()) panel.classList.add("expanded"); rangeBox.scrollIntoView({ behavior: "smooth", block: "center" }); }
+        else setPreset(a);
       });
       return d;
     },
   });
   map.addControl(new Legend());
+
   function updateLegend() {
-    const t = currentTime(), el = document.getElementById("mlTime"), note = document.getElementById("mlNote");
-    if (!el) return;
-    el.textContent = (t.isNow ? "now, " : "at ") + hourText(t.hour);
-    document.querySelectorAll(".ml-chips button").forEach((b) => b.classList.toggle("on", t.isNow ? b.dataset.h === "-1" : +b.dataset.h === t.hour));
-    const quiet = t.hour >= 22 || t.hour < 6;
-    note.textContent = quiet
-      ? "Late night: roads are quiet, so the map looks mostly clear. Tap 6 PM to see the evening rush."
-      : "Green = light, red = heavy. Tap any spot on the map for its score.";
+    const m = document.getElementById("mlMode");
+    if (!m) return;
+    const t = currentTime();
+    m.textContent = t.isNow ? `Live · ${hourText(t.hour)}`
+      : range ? `${range.label} · ${hourText(range.from)} to ${hourText((range.to + 1) % 24)}`
+      : `Preview · ${hourText(t.hour)}`;
+    const presetKey = range && Object.keys(PRESETS).find((k) => PRESETS[k][2] === range.label);
+    document.querySelectorAll(".ml-chips button").forEach((b) => b.classList.toggle("on",
+      t.isNow ? b.dataset.a === "live" : !!range && (b.dataset.a === presetKey || (range.label === "Custom" && b.dataset.a === "custom"))));
+    const me = document.getElementById("mlMe");
+    if (t.isNow && myPos) { const s = scoreAt(myPos[0], myPos[1]); me.innerHTML = `Where you are: ${badge(s)} ${Math.round(s * 100)}/100`; }
+    else if (t.isNow && geoMsg) me.textContent = geoMsg;
+    else if (t.isNow && (t.hour >= 22 || t.hour < 6)) me.textContent = "Late night: roads are quiet, so the map is mostly clear. Tap Evening to see the rush.";
+    else me.textContent = "Green = light, red = heavy. Tap any spot for its score.";
   }
+
+  function showOnboarding() {
+    if (document.querySelector(".onboard")) return;
+    const o = document.createElement("div");
+    o.className = "onboard";
+    o.innerHTML = `<div class="ob-card">
+      <h2>Darbhanga Traffic Heatmap</h2>
+      <p>The colours show <b>how busy each road and area usually is</b>: <span class="ob-g">green</span> is light, <span class="ob-r">red</span> is heavy.</p>
+      <ul>
+        <li><b>Live</b> follows the current time and shows the blue dot where you are.</li>
+        <li><b>Morning, Afternoon, Evening, Night</b> or <b>Custom</b> preview other times of day.</li>
+        <li><b>Tap any spot</b> for its traffic score and a Google Maps traffic cross-check.</li>
+        <li>Pull up the bottom panel and use <b>Log jam here</b> when you see a jam. Your logs make it smarter.</li>
+      </ul>
+      <p class="small muted">It is an estimate from free public data (OpenStreetMap places, rail crossings, schools, main roads) and the time of day, not live phone tracking. Late at night most of the map is clear.</p>
+      <button type="button" class="ob-go">Start and show my location</button>
+    </div>`;
+    document.body.appendChild(o);
+    o.querySelector(".ob-go").onclick = () => { localStorage.setItem("dbg.onboarded.v1", "1"); o.remove(); followed = false; setLive(); };
+  }
+
+  // New version published? Reload once so the home-screen app stays current.
+  async function checkUpdate() {
+    try {
+      const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+      const v = (await r.json()).v;
+      if (v && v !== APP_VERSION && sessionStorage.getItem("dbg.reloadedFor") !== v) { sessionStorage.setItem("dbg.reloadedFor", v); location.reload(); }
+    } catch { /* offline: keep current version */ }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkUpdate(); render(); } });
 
   // ---------- start ----------
   render();
   fetchOsm();
   fetchLive();
+  checkUpdate();
+  if (localStorage.getItem("dbg.onboarded.v1")) setLive(); else showOnboarding();
   setInterval(() => { if (ui.now.checked) render(); }, 60 * 1000);
   setInterval(() => { if (tomtomKey()) fetchLive(); }, 10 * 60 * 1000);
 })();
