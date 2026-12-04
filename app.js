@@ -84,11 +84,9 @@
 
   // ---------- map ----------
   const map = L.map("map", { zoomControl: true }).setView(CFG.center, CFG.zoom);
-  // CARTO "Voyager" tiles: free, built from OpenStreetMap data, and they work
-  // even when index.html is opened by double-click (no web server needed).
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-    maxZoom: 20, subdomains: "abcd",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
 
   const heat = L.heatLayer([], {
@@ -463,9 +461,9 @@ out geom qt;`;
       return;
     }
     ui.osmStatus.textContent = "Loading OpenStreetMap data for Darbhanga (can take up to a minute)…";
-    for (const url of OVERPASS_URLS) {
+    for (const url of (force ? OVERPASS_URLS : []).concat(["osm-snapshot.json"])) {
       try {
-        const res = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(overpassQuery()), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+        const res = await fetch(url, url.endsWith(".json") ? undefined : { method: "POST", body: "data=" + encodeURIComponent(overpassQuery()), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
         if (!res.ok) throw new Error("HTTP " + res.status);
         osmPoints = processOsm(await res.json());
         if (!save(LS.osm, { at: Date.now(), points: osmPoints })) console.warn("OSM data too big to cache; will reload next time");
