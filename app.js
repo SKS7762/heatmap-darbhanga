@@ -90,8 +90,8 @@
   }).addTo(map);
 
   const heat = L.heatLayer([], {
-    radius: 26, blur: 22, maxZoom: 13, max: 1.2, minOpacity: 0.2,
-    gradient: { 0.2: "#2c7bb6", 0.4: "#abd9e9", 0.6: "#ffffbf", 0.8: "#fdae61", 1.0: "#d7191c" },
+    radius: 26, blur: 22, maxZoom: 13, max: 1.2, minOpacity: 0,
+    gradient: { 0.0: "#2e9d5b", 0.45: "#2e9d5b", 0.65: "#f2c94c", 0.82: "#f2994a", 1.0: "#d1495b" },
   }).addTo(map);
   const hotspotLayer = L.layerGroup().addTo(map);
   const obsLayer = L.layerGroup().addTo(map);
@@ -202,6 +202,7 @@
     renderHotspots();
     renderObservations();
     renderRanking();
+    updateLegend();
     if (spotMarker) showSpot(spotMarker.getLatLng().lat, spotMarker.getLatLng().lng, false);
   }
 
@@ -631,6 +632,39 @@ out geom qt;`;
       ui.hint.textContent = "Location not available: " + err.message + ". On iPhone: Settings > Privacy > Location Services > Safari Websites.";
       openSheet();
     }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+  }
+
+  // ---------- on-map legend + quick time buttons ----------
+  const Legend = L.Control.extend({
+    options: { position: "topright" },
+    onAdd() {
+      const d = L.DomUtil.create("div", "map-legend");
+      d.innerHTML = `<div class="ml-title">Traffic <span id="mlTime"></span></div>
+        <div class="ml-bar"></div><div class="ml-scale"><span>Light</span><span>Heavy</span></div>
+        <div class="ml-chips">${[["Now", -1], ["9 AM", 9], ["1 PM", 13], ["6 PM", 18]].map(([t, h]) => `<button type="button" data-h="${h}">${t}</button>`).join("")}</div>
+        <div class="ml-note" id="mlNote"></div>`;
+      L.DomEvent.disableClickPropagation(d);
+      d.addEventListener("click", (e) => {
+        const h = e.target.dataset.h;
+        if (h == null) return;
+        if (+h < 0) ui.now.checked = true;
+        else { ui.now.checked = false; ui.hour.value = h; ui.day.value = new Date().getDay(); }
+        ui.timeControls.classList.toggle("disabled", ui.now.checked);
+        render();
+      });
+      return d;
+    },
+  });
+  map.addControl(new Legend());
+  function updateLegend() {
+    const t = currentTime(), el = document.getElementById("mlTime"), note = document.getElementById("mlNote");
+    if (!el) return;
+    el.textContent = (t.isNow ? "now, " : "at ") + hourText(t.hour);
+    document.querySelectorAll(".ml-chips button").forEach((b) => b.classList.toggle("on", t.isNow ? b.dataset.h === "-1" : +b.dataset.h === t.hour));
+    const quiet = t.hour >= 22 || t.hour < 6;
+    note.textContent = quiet
+      ? "Late night: roads are quiet, so the map looks mostly clear. Tap 6 PM to see the evening rush."
+      : "Green = light, red = heavy. Tap any spot on the map for its score.";
   }
 
   // ---------- start ----------
