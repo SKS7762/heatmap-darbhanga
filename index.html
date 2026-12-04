@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Darbhanga Traffic Heatmap</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="favicon-32.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="DBG Traffic">
+  <meta name="theme-color" content="#1d2330">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="panel">
+    <button id="sheetHandle" type="button" aria-label="Show or hide panel"><span></span></button>
+    <header>
+      <h1>Darbhanga Traffic Heatmap</h1>
+      <p class="sub">Estimated from free public data. Not live phone counts. <a href="https://github.com/SKS7762/heatmap-darbhanga/blob/main/FEASIBILITY.md" target="_blank" rel="noopener">Why?</a></p>
+    </header>
+
+    <section>
+      <form id="searchForm">
+        <input id="searchInput" type="search" placeholder="Search a place in Darbhanga…" autocomplete="off">
+        <button type="submit">Go</button>
+      </form>
+      <ul id="searchResults"></ul>
+    </section>
+
+    <section>
+      <h2>When</h2>
+      <label class="row"><input type="checkbox" id="nowToggle" checked> Right now</label>
+      <div id="timeControls" class="disabled">
+        <label>Hour: <strong id="hourLabel"></strong>
+          <input type="range" id="hourSlider" min="0" max="23" step="1">
+        </label>
+        <label>Day:
+          <select id="daySelect">
+            <option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option>
+            <option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option>
+            <option value="6">Saturday</option>
+          </select>
+        </label>
+      </div>
+      <label class="row"><input type="checkbox" id="festivalToggle"> Festival / wedding season (Chhath, Puja, Diwali)</label>
+    </section>
+
+    <section id="spotSection">
+      <h2>Spot check</h2>
+      <div id="spotResult" class="muted">Click anywhere on the map to get a traffic estimate for that exact spot.</div>
+    </section>
+
+    <section>
+      <h2>Busiest hotspots now</h2>
+      <ol id="ranking"></ol>
+    </section>
+
+    <section>
+      <h2>Layers</h2>
+      <label class="row"><input type="checkbox" id="layerOsm" checked> OpenStreetMap places &amp; roads</label>
+      <label class="row"><input type="checkbox" id="layerHotspots" checked> Key hotspots</label>
+      <label class="row"><input type="checkbox" id="layerObs" checked> My observations</label>
+      <label class="row"><input type="checkbox" id="layerTomTom"> TomTom live traffic lines (needs free key)</label>
+      <p id="osmStatus" class="muted small"></p>
+    </section>
+
+    <section>
+      <h2>Tools</h2>
+      <div class="btns">
+        <button id="logModeBtn" type="button">Log jam here</button>
+        <button id="editModeBtn" type="button">Edit hotspots</button>
+      </div>
+      <p id="modeHint" class="hint"></p>
+      <details>
+        <summary>Data &amp; settings</summary>
+        <div class="btns">
+          <button id="refreshOsmBtn" type="button">Reload OSM data</button>
+          <button id="exportBtn" type="button">Export my data</button>
+          <label class="filebtn">Import data<input type="file" id="importFile" accept=".json"></label>
+          <button id="resetHotspotsBtn" type="button">Reset hotspots</button>
+        </div>
+        <label>TomTom API key (free at developer.tomtom.com):
+          <input id="tomtomKey" type="password" placeholder="paste key, stays on this laptop">
+        </label>
+        <button id="saveKeyBtn" type="button">Save key</button>
+        <p id="liveStatus" class="muted small"></p>
+      </details>
+    </section>
+
+    <footer class="small muted">
+      <div class="legend"><span>Light</span><i></i><span>Heavy</span></div>
+      Map data © OpenStreetMap contributors. Heat is a model: places × time of day × your logs × TomTom (if key set).
+    </footer>
+  </aside>
+  <main id="map"></main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+  <script src="hotspots.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
