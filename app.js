@@ -1,6 +1,7 @@
-/* Darbhanga Traffic Heatmap: v1
+/* Darbhanga Traffic Heatmap: v5
  * Zero-cost sources: OpenStreetMap (tiles + Overpass data), a time-of-day
- * model, your own logged observations, and optionally TomTom's free tier.
+ * model, your own logged observations, and optionally live traffic from
+ * Google (Routes API + Map Tiles API) and HERE (Traffic API) free tiers.
  * Everything you save stays in this browser's localStorage.
  */
 (() => {
@@ -11,7 +12,9 @@
     hotspots: "dbg.hotspots.v1",
     obs: "dbg.observations.v1",
     osm: "dbg.osm.v1",
-    key: "dbg.tomtomKey",
+    gkey: "dbg.googleKey",
+    hkey: "dbg.hereKey",
+    usage: "dbg.liveUsage.v1",
   };
   const OSM_MAX_AGE_DAYS = 14;
   const OVERPASS_URLS = [
@@ -78,16 +81,17 @@
   let hotspots = load(LS.hotspots, null) || structuredClone(window.SEED_HOTSPOTS);
   let observations = load(LS.obs, []);
   let osmPoints = (load(LS.osm, null) || {}).points || [];
-  let live = {}; // hotspot id -> { congestion, currentSpeed, freeFlowSpeed, confidence, at }
+  let live = {}; // hotspot id -> { source, congestion, ratio, text, confidence, at } (Google)
   let mode = null; // "log" | "edit" | null
   let lastPoints = [];
 
   // ---------- map ----------
   const map = L.map("map", { zoomControl: true }).setView(CFG.center, CFG.zoom);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  const osmBase = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
+  let googleBase = null; // Google's own map, used when a Google key is set
 
   const heat = L.heatLayer([], {
     radius: 26, blur: 22, maxZoom: 13, max: 1.2, minOpacity: 0,
@@ -95,7 +99,7 @@
   }).addTo(map);
   const hotspotLayer = L.layerGroup().addTo(map);
   const obsLayer = L.layerGroup().addTo(map);
-  let tomtomLayer = null;
+  const hereLayer = L.layerGroup([], { attribution: "Live traffic lines &copy; HERE" }).addTo(map);
   let spotMarker = null;
 
   // ---------- UI refs ----------
@@ -103,10 +107,10 @@
   const ui = {
     now: $("nowToggle"), hour: $("hourSlider"), hourLabel: $("hourLabel"), day: $("daySelect"),
     timeControls: $("timeControls"), festival: $("festivalToggle"),
-    layerOsm: $("layerOsm"), layerHotspots: $("layerHotspots"), layerObs: $("layerObs"), layerTomTom: $("layerTomTom"),
+    layerOsm: $("layerOsm"), layerHotspots: $("layerHotspots"), layerObs: $("layerObs"), layerGoogleTraffic: $("layerGoogleTraffic"), layerHere: $("layerHere"),
     spot: $("spotResult"), ranking: $("ranking"), osmStatus: $("osmStatus"), liveStatus: $("liveStatus"),
     logBtn: $("logModeBtn"), editBtn: $("editModeBtn"), hint: $("modeHint"),
-    key: $("tomtomKey"),
+    gKey: $("googleKey"), hKey: $("hereKey"), tripSection: $("tripSection"), tripList: $("tripList"),
   };
 
   function currentTime() {
@@ -229,13 +233,12 @@
 
   function hotspotPopup(h) {
     const sc = scoreAt(h.lat, h.lon);
-    const lv = live[h.id];
     const el = document.createElement("div");
     el.className = "popup-form";
     el.innerHTML = `
       <strong>${esc(h.name)}</strong><br>
       ${badge(sc)} <span class="small muted">score ${(sc * 100).toFixed(0)}/100 · ${esc(h.type.replace("_", " "))}</span><br>
-      ${lv && lv.currentSpeed != null ? `<span class="small">TomTom: ${lv.currentSpeed} km/h now vs ${lv.freeFlowSpeed} km/h normal</span><br>` : ""}
+      ${liveLines(h.lat, h.lon, h)}
       ${h.approx ? `<span class="small" style="color:#b45309">Position is approximate. Use Edit hotspots and drag it.</span><br>` : ""}
       <a href="${gmapsLink(h.lat, h.lon)}" target="_blank" rel="noopener">Open in Google Maps (traffic)</a>`;
     if (mode === "edit") {
@@ -312,6 +315,7 @@
       <div class="small">${isNow ? "Now" : hourText(hour)} at ${lat.toFixed(5)}, ${lon.toFixed(5)}</div>
       ${near ? `<div class="small">Nearest hotspot: ${esc(near.h.name)} (${near.d < 1000 ? Math.round(near.d) + " m" : (near.d / 1000).toFixed(1) + " km"})</div>` : ""}
       <div class="small">Usually worst around ${hourText(peak.hr)} today</div>
+      ${isNow ? liveLines(lat, lon, near && near.d < 600 ? near.h : null) : ""}
       <div class="small"><a href="${gmapsLink(lat, lon)}" target="_blank" rel="noopener">Cross-check in Google Maps traffic</a></div>`;
     if (spotMarker) spotMarker.setLatLng([lat, lon]);
     else spotMarker = L.circleMarker([lat, lon], { radius: 7, color: "#111", weight: 2, fillColor: "#fff", fillOpacity: 1 }).addTo(map);
@@ -485,44 +489,244 @@ out geom qt;`;
     return `${points.length} points: ${n.s} shops, ${n.x} level crossings, ${n.c} schools, ${n.n} road samples`;
   }
 
-  // ---------- TomTom (optional, free tier) ----------
-  function tomtomKey() { return localStorage.getItem(LS.key) || ""; }
-  ui.key.value = tomtomKey();
-  $("saveKeyBtn").onclick = () => {
-    localStorage.setItem(LS.key, ui.key.value.trim());
-    ui.liveStatus.textContent = ui.key.value.trim() ? "Key saved. Fetching live data…" : "Key removed.";
-    setupTomTom();
-    fetchLive();
-  };
-  function setupTomTom() {
-    if (tomtomLayer) { map.removeLayer(tomtomLayer); tomtomLayer = null; }
-    const key = tomtomKey();
-    if (!key || !ui.layerTomTom.checked) return;
-    tomtomLayer = L.tileLayer(`https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(key)}`, {
-      maxZoom: 19, opacity: 0.85, attribution: "Traffic &copy; TomTom",
-    }).addTo(map);
+  // ---------- live traffic: Google (main) + HERE (second opinion) ----------
+  // Google: live trip times on short routes between nearby hotspots (Routes API,
+  // "Compute Routes Pro", 35,000 free a month in India). Google's rules say its
+  // data must be shown on a Google map, so with a Google key the base map
+  // switches to Google's own map tiles (Map Tiles API), which can also draw
+  // Google's live traffic colours.
+  // HERE: one request returns a 0-10 jam score for every main road in town
+  // (Traffic API v7, free plan 1,000 requests a day). HERE's rules don't allow
+  // mixing its data into other data, so its lines are shown as their own layer
+  // and never blended into the heat score.
+  const GOOGLE_DAILY_CAP = 900;   // ~27,000 a month, under the 35,000 free
+  const HERE_DAILY_CAP = 800;     // under HERE's 1,000 a day
+  const GOOGLE_EVERY_MIN = 15, HERE_EVERY_MIN = 10;
+  const googleKey = () => localStorage.getItem(LS.gkey) || "";
+  const hereKey = () => localStorage.getItem(LS.hkey) || "";
+  ui.gKey.value = googleKey();
+  ui.hKey.value = hereKey();
+  localStorage.removeItem("dbg.tomtomKey"); // TomTom removed: no live data for Darbhanga
+
+  // Count requests per day so we never leave the free allowance.
+  function spend(which, n) {
+    const today = new Date().toDateString();
+    const u = load(LS.usage, {});
+    const e = u[which]?.day === today ? u[which] : { day: today, n: 0 };
+    const cap = which === "google" ? GOOGLE_DAILY_CAP : HERE_DAILY_CAP;
+    if (e.n + n > cap) return false;
+    e.n += n; u[which] = e; save(LS.usage, u);
+    return true;
   }
-  async function fetchLive() {
-    const key = tomtomKey();
-    if (!key) { ui.liveStatus.textContent = "No TomTom key: heat is model + your logs only."; return; }
-    let ok = 0, none = 0;
-    for (const h of hotspots) {
-      try {
-        const u = `https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/12/json?point=${h.lat},${h.lon}&unit=KMPH&key=${encodeURIComponent(key)}`;
-        const res = await fetch(u);
-        if (!res.ok) { none++; continue; }
-        const f = (await res.json()).flowSegmentData;
-        if (!f || !f.freeFlowSpeed) { none++; continue; }
-        live[h.id] = {
-          currentSpeed: f.currentSpeed, freeFlowSpeed: f.freeFlowSpeed, confidence: f.confidence,
-          congestion: f.roadClosure ? 1 : Math.max(0, 1 - f.currentSpeed / f.freeFlowSpeed), at: Date.now(),
-        };
-        ok++;
-      } catch (e) { none++; console.warn("TomTom", h.name, e); }
+  const usedToday = (which) => { const e = load(LS.usage, {})[which]; return e?.day === new Date().toDateString() ? e.n : 0; };
+
+  // ----- Google base map (Map Tiles API) -----
+  let googleSession = null; // { token, expiry, traffic }
+  async function googleSessionFor(traffic) {
+    if (googleSession && googleSession.traffic === traffic && googleSession.expiry * 1000 > Date.now() + 60e3 && !traffic) return googleSession;
+    const res = await fetch(`https://tile.googleapis.com/v1/createSession?key=${encodeURIComponent(googleKey())}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mapType: "roadmap", language: "en-IN", region: "IN", ...(traffic ? { layerTypes: ["layerTraffic"] } : {}) }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error?.message || "HTTP " + res.status);
+    googleSession = { token: j.session, expiry: +j.expiry, traffic };
+    return googleSession;
+  }
+  async function setupBase() {
+    refreshLive.t = Date.now();
+    const wantGoogle = !!googleKey();
+    if (!wantGoogle) {
+      if (googleBase) { map.removeLayer(googleBase); googleBase = null; }
+      if (!map.hasLayer(osmBase)) osmBase.addTo(map).bringToBack();
+      return;
     }
-    ui.liveStatus.textContent = `TomTom live: ${ok} hotspots measured, ${none} with no coverage (${new Date().toLocaleTimeString()}).`;
-    render();
+    try {
+      const s = await googleSessionFor(ui.layerGoogleTraffic.checked);
+      const url = `https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session=${s.token}&key=${encodeURIComponent(googleKey())}`;
+      if (googleBase) googleBase.setUrl(url);
+      else {
+        googleBase = L.tileLayer(url, { maxZoom: 20, attribution: '<span class="g-attr">Google</span> <span id="gCopy">Map data &copy; Google</span>' });
+        googleBase.addTo(map).bringToBack();
+        updateGoogleCopyright();
+      }
+      if (map.hasLayer(osmBase)) map.removeLayer(osmBase);
+    } catch (e) {
+      console.warn("Google map tiles", e);
+      if (googleBase) { map.removeLayer(googleBase); googleBase = null; }
+      if (!map.hasLayer(osmBase)) osmBase.addTo(map).bringToBack();
+      ui.liveStatus.textContent = "Google map tiles failed: " + e.message + " (is Map Tiles API enabled for this key?)";
+    }
   }
+  // Google requires its current copyright text on the map.
+  let copyTimer = null;
+  function updateGoogleCopyright() {
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(async () => {
+      if (!googleBase || !googleSession) return;
+      const b = map.getBounds();
+      try {
+        const r = await fetch(`https://tile.googleapis.com/tile/v1/viewport?session=${googleSession.token}&key=${encodeURIComponent(googleKey())}&zoom=${map.getZoom()}&north=${b.getNorth()}&south=${b.getSouth()}&east=${b.getEast()}&west=${b.getWest()}`);
+        const j = await r.json();
+        const el = document.getElementById("gCopy");
+        if (el && j.copyright) el.textContent = j.copyright;
+      } catch { /* keep default text */ }
+    }, 800);
+  }
+  map.on("moveend", updateGoogleCopyright);
+
+  // ----- Google live trip times (Routes API) -----
+  // Short trips between each hotspot and its 2 nearest neighbours (within 3.5 km).
+  function corridors() {
+    const pairs = new Map();
+    for (const a of hotspots) {
+      hotspots.filter((b) => b !== a)
+        .map((b) => ({ b, d: haversine(a.lat, a.lon, b.lat, b.lon) }))
+        .filter((x) => x.d > 150 && x.d < 3500)
+        .sort((x, y) => x.d - y.d).slice(0, 2)
+        .forEach(({ b }) => { const k = [a.id, b.id].sort().join("|"); if (!pairs.has(k)) pairs.set(k, [a, b]); });
+    }
+    return [...pairs.values()].slice(0, 14);
+  }
+  let trips = []; // { a, b, now, normal, ratio, at }
+  const secs = (s) => parseFloat(String(s || "0").replace("s", "")) || 0;
+  async function googleTrip(a, b) {
+    const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Goog-Api-Key": googleKey(), "X-Goog-FieldMask": "routes.duration,routes.staticDuration,routes.distanceMeters" },
+      body: JSON.stringify({
+        origin: { location: { latLng: { latitude: a.lat, longitude: a.lon } } },
+        destination: { location: { latLng: { latitude: b.lat, longitude: b.lon } } },
+        travelMode: "DRIVE", routingPreference: "TRAFFIC_AWARE", languageCode: "en-IN", regionCode: "IN",
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.error?.message || "HTTP " + res.status);
+    const r = j.routes?.[0];
+    if (!r) return null;
+    const now = secs(r.duration), normal = secs(r.staticDuration);
+    return now && normal ? { a, b, now, normal, ratio: now / normal, meters: r.distanceMeters, at: Date.now() } : null;
+  }
+  async function fetchGoogle() {
+    if (!googleKey()) return "";
+    const h = new Date().getHours();
+    if (h < 6 || h >= 23) return "Google: paused at night to save free calls.";
+    const list = corridors();
+    const jobs = list.flatMap(([a, b]) => [[a, b], [b, a]]);
+    if (!spend("google", jobs.length)) return `Google: daily safety limit reached (${usedToday("google")} calls today).`;
+    const got = [];
+    let failed = 0, lastErr = "";
+    for (const [a, b] of jobs) {
+      try { const t = await googleTrip(a, b); if (t) got.push(t); } catch (e) { failed++; lastErr = e.message; }
+    }
+    if (!got.length) return `Google: no data (${lastErr || "no routes"}). Is Routes API enabled for this key?`;
+    trips = got;
+    // Each hotspot takes the worst slowdown among trips starting or ending there.
+    for (const hs of hotspots) {
+      const mine = trips.filter((t) => t.a === hs || t.b === hs);
+      if (!mine.length) continue;
+      const worst = mine.reduce((m, t) => (t.ratio > m.ratio ? t : m));
+      live[hs.id] = {
+        source: "Google", ratio: worst.ratio, at: Date.now(), confidence: 0.8,
+        congestion: Math.max(0, Math.min(1, (worst.ratio - 1.05) / 0.9)),
+        text: `${worst.a.name} → ${worst.b.name}: ${mins(worst.now)} now, ${mins(worst.normal)} on clear roads`,
+      };
+    }
+    renderTrips();
+    return `Google: ${got.length} live trips${failed ? `, ${failed} failed` : ""} (${usedToday("google")} of ${GOOGLE_DAILY_CAP} calls today)`;
+  }
+  const mins = (s) => s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
+  function renderTrips() {
+    ui.tripSection.hidden = !trips.length;
+    ui.tripList.innerHTML = "";
+    for (const t of [...trips].sort((x, y) => y.ratio - x.ratio)) {
+      const c = Math.max(0, Math.min(1, (t.ratio - 1.05) / 0.9));
+      const li = document.createElement("li");
+      li.innerHTML = `<span class="tr-name">${esc(t.a.name)} → ${esc(t.b.name)}</span><span class="tr-time">${mins(t.now)} <span class="muted small">/ ${mins(t.normal)}</span> ${badge(0.2 + c * 0.7)}</span>`;
+      li.onclick = () => map.fitBounds([[t.a.lat, t.a.lon], [t.b.lat, t.b.lon]], { padding: [40, 40] });
+      ui.tripList.appendChild(li);
+    }
+  }
+
+  // ----- HERE live jam lines (Traffic API v7) -----
+  let hereFlow = []; // { pts: [[lat,lon],...], jam, speed, free, name }
+  const jamColor = (j) => j >= 10 ? "#111" : j >= 8 ? "#8b1a2b" : j >= 6 ? "#d1495b" : j >= 4 ? "#f2994a" : j >= 2 ? "#f2c94c" : "#2e9d5b";
+  const jamText = (j) => j >= 10 ? "closed" : j >= 8 ? "queuing" : j >= 6 ? "heavy" : j >= 4 ? "slow" : j >= 2 ? "a little slow" : "free flowing";
+  async function fetchHere() {
+    if (!hereKey()) return "";
+    if (!spend("here", 1)) return `HERE: daily safety limit reached.`;
+    const [s, w, n, e] = CFG.bbox;
+    try {
+      const res = await fetch(`https://data.traffic.hereapi.com/v7/flow?in=bbox:${w},${s},${e},${n}&locationReferencing=shape&apiKey=${encodeURIComponent(hereKey())}`);
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error_description || j.title || "HTTP " + res.status);
+      hereFlow = (j.results || []).map((r) => ({
+        pts: (r.location?.shape?.links || []).map((l) => (l.points || []).map((p) => [p.lat, p.lng])),
+        jam: r.currentFlow?.jamFactor ?? 0, speed: r.currentFlow?.speed, free: r.currentFlow?.freeFlow,
+        name: r.location?.description || "",
+      })).filter((r) => r.pts.length);
+      drawHere();
+      const slow = hereFlow.filter((r) => r.jam >= 4).length;
+      return `HERE: ${hereFlow.length} road stretches, ${slow} slow or jammed`;
+    } catch (err) {
+      console.warn("HERE", err);
+      return "HERE: no data (" + err.message + ")";
+    }
+  }
+  function drawHere() {
+    hereLayer.clearLayers();
+    if (!ui.layerHere.checked) return;
+    for (const r of [...hereFlow].sort((a, b) => a.jam - b.jam)) {
+      const line = L.polyline(r.pts, { color: jamColor(r.jam), weight: r.jam >= 4 ? 5 : 3, opacity: 0.85 });
+      line.bindTooltip(`${esc(r.name || "Road")}: ${jamText(r.jam)} (jam ${r.jam.toFixed(1)}/10)${r.speed ? `, ${Math.round(r.speed * 3.6)} km/h` : ""} · HERE`);
+      line.addTo(hereLayer);
+    }
+  }
+  // Nearest HERE reading to a point (within 150 m), shown next to our score, never mixed in.
+  function hereAt(lat, lon) {
+    let best = null, bd = 150;
+    for (const r of hereFlow) for (const seg of r.pts) for (const [pl, pn] of seg) {
+      if (Math.abs(pl - lat) > 0.002 || Math.abs(pn - lon) > 0.002) continue;
+      const d = haversine(lat, lon, pl, pn);
+      if (d < bd) { bd = d; best = r; }
+    }
+    return best;
+  }
+  function liveLines(lat, lon, h) {
+    const out = [];
+    const lv = h && live[h.id];
+    if (lv) out.push(`<div class="live-line">Google live: ${esc(lv.text)}</div>`);
+    const hr = hereAt(lat, lon);
+    if (hr) out.push(`<div class="live-line">HERE live: ${jamText(hr.jam)} (jam ${hr.jam.toFixed(1)}/10)${hr.speed ? `, ${Math.round(hr.speed * 3.6)} km/h now vs ${Math.round((hr.free || 0) * 3.6)} normal` : ""}</div>`);
+    return out.join("");
+  }
+
+  let liveBusy = false;
+  async function refreshLive(force = false) {
+    if (liveBusy || (!force && document.hidden)) return;
+    if (!googleKey() && !hereKey()) { ui.liveStatus.textContent = "No live keys yet: heat is the model plus your logs only."; return; }
+    liveBusy = true;
+    try {
+      const parts = [];
+      const now = Date.now();
+      if (force || now - (refreshLive.g || 0) >= GOOGLE_EVERY_MIN * 6e4) { refreshLive.g = now; parts.push(await fetchGoogle()); }
+      if (force || now - (refreshLive.h || 0) >= HERE_EVERY_MIN * 6e4) { refreshLive.h = now; parts.push(await fetchHere()); }
+      // fresh Google traffic colours every 5 minutes
+      if (googleKey() && ui.layerGoogleTraffic.checked && now - (refreshLive.t || 0) >= 5 * 6e4) { refreshLive.t = now; await setupBase(); }
+      const msg = parts.filter(Boolean).join(" · ");
+      if (msg) ui.liveStatus.textContent = `${msg} (${new Date().toLocaleTimeString()})`;
+      render();
+    } finally { liveBusy = false; }
+  }
+  $("saveKeyBtn").onclick = async () => {
+    localStorage.setItem(LS.gkey, ui.gKey.value.trim());
+    localStorage.setItem(LS.hkey, ui.hKey.value.trim());
+    googleSession = null; trips = []; hereFlow = []; live = {};
+    hereLayer.clearLayers(); renderTrips();
+    ui.liveStatus.textContent = "Keys saved. Fetching live data…";
+    await setupBase();
+    refreshLive(true);
+  };
 
   // ---------- search (Nominatim, free, 1 request/second fair use) ----------
   async function geocode(q) {
@@ -587,12 +791,19 @@ out geom qt;`;
   ui.layerOsm.onchange = render;
   ui.layerHotspots.onchange = render;
   ui.layerObs.onchange = render;
-  ui.layerTomTom.onchange = () => {
-    if (ui.layerTomTom.checked && !tomtomKey()) {
-      ui.liveStatus.textContent = "Paste a free TomTom key under Data & settings first.";
+  ui.layerGoogleTraffic.onchange = () => {
+    if (ui.layerGoogleTraffic.checked && !googleKey()) {
+      ui.liveStatus.textContent = "Paste your Google key under Data & settings first.";
       document.querySelector("details").open = true;
     }
-    setupTomTom();
+    setupBase();
+  };
+  ui.layerHere.onchange = () => {
+    if (ui.layerHere.checked && !hereKey()) {
+      ui.liveStatus.textContent = "Paste your free HERE key under Data & settings first.";
+      document.querySelector("details").open = true;
+    }
+    drawHere();
   };
 
   // ---------- phone: bottom sheet + locate me ----------
@@ -635,7 +846,7 @@ out geom qt;`;
   }
 
   // ---------- time modes, live mode, legend, onboarding, auto-update ----------
-  const APP_VERSION = "4";
+  const APP_VERSION = "5";
   const PRESETS = { morning: [7, 11, "Morning"], afternoon: [12, 16, "Afternoon"], evening: [17, 21, "Evening"], night: [22, 5, "Night"] };
   let range = null; // { from, to, label } when previewing a time range
   let liveWatch = null, meAcc = null, myPos = null, followed = false, geoMsg = "";
@@ -745,6 +956,7 @@ out geom qt;`;
         <li><b>Live</b> follows the current time and shows the blue dot where you are.</li>
         <li><b>Morning, Afternoon, Evening, Night</b> or <b>Custom</b> preview other times of day.</li>
         <li><b>Tap any spot</b> for its traffic score and a Google Maps traffic cross-check.</li>
+        <li>Add free <b>Google</b> and <b>HERE</b> keys under Data &amp; settings for live traffic readings.</li>
         <li>Pull up the bottom panel and use <b>Log jam here</b> when you see a jam. Your logs make it smarter.</li>
       </ul>
       <p class="small muted">It is an estimate from free public data (OpenStreetMap places, rail crossings, schools, main roads) and the time of day, not live phone tracking. Late at night most of the map is clear.</p>
@@ -762,14 +974,14 @@ out geom qt;`;
       if (v && v !== APP_VERSION && sessionStorage.getItem("dbg.reloadedFor") !== v) { sessionStorage.setItem("dbg.reloadedFor", v); location.reload(); }
     } catch { /* offline: keep current version */ }
   }
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkUpdate(); render(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkUpdate(); render(); refreshLive(); } });
 
   // ---------- start ----------
   render();
   fetchOsm();
-  fetchLive();
+  setupBase().then(() => refreshLive(true));
   checkUpdate();
   if (localStorage.getItem("dbg.onboarded.v1")) setLive(); else showOnboarding();
   setInterval(() => { if (ui.now.checked) render(); }, 60 * 1000);
-  setInterval(() => { if (tomtomKey()) fetchLive(); }, 10 * 60 * 1000);
+  setInterval(() => { if (ui.now.checked) refreshLive(); }, 60 * 1000); // each source keeps its own 10/15 min pace
 })();

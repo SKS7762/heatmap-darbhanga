@@ -13,14 +13,14 @@
   <meta name="apple-mobile-web-app-title" content="DBG Traffic">
   <meta name="theme-color" content="#1d2330">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
   <aside id="panel">
     <button id="sheetHandle" type="button" aria-label="Show or hide panel"><span></span></button>
     <header>
       <h1>Darbhanga Traffic Heatmap</h1>
-      <p class="sub">Estimated from free public data. Not live phone counts. <a href="https://github.com/SKS7762/heatmap-darbhanga/blob/main/FEASIBILITY.md" target="_blank" rel="noopener">Why?</a></p>
+      <p class="sub">Estimated from free public data, plus live Google and HERE traffic readings when you add their free keys. <a href="https://github.com/SKS7762/heatmap-darbhanga/blob/main/FEASIBILITY.md" target="_blank" rel="noopener">Why?</a></p>
     </header>
 
     <section>
@@ -59,12 +59,19 @@
       <ol id="ranking"></ol>
     </section>
 
+    <section id="tripSection" hidden>
+      <h2>Live trip times (Google)</h2>
+      <p class="small muted">How long each short trip takes right now compared with clear roads.</p>
+      <ul id="tripList"></ul>
+    </section>
+
     <section>
       <h2>Layers</h2>
       <label class="row"><input type="checkbox" id="layerOsm" checked> OpenStreetMap places &amp; roads</label>
       <label class="row"><input type="checkbox" id="layerHotspots" checked> Key hotspots</label>
       <label class="row"><input type="checkbox" id="layerObs" checked> My observations</label>
-      <label class="row"><input type="checkbox" id="layerTomTom"> TomTom live traffic lines (needs free key)</label>
+      <label class="row"><input type="checkbox" id="layerGoogleTraffic" checked> Google live traffic colours (needs Google key)</label>
+      <label class="row"><input type="checkbox" id="layerHere" checked> HERE live jam lines (needs HERE key)</label>
       <p id="osmStatus" class="muted small"></p>
     </section>
 
@@ -83,24 +90,27 @@
           <label class="filebtn">Import data<input type="file" id="importFile" accept=".json"></label>
           <button id="resetHotspotsBtn" type="button">Reset hotspots</button>
         </div>
-        <label>TomTom API key (free at developer.tomtom.com):
-          <input id="tomtomKey" type="password" placeholder="paste key, stays on this laptop">
+        <label>Google Maps key (Routes API + Map Tiles API, <a href="https://github.com/SKS7762/heatmap-darbhanga/blob/main/README.md#live-traffic-keys" target="_blank" rel="noopener">how to get it</a>):
+          <input id="googleKey" type="password" placeholder="paste key, stays on this device" autocomplete="off">
         </label>
-        <button id="saveKeyBtn" type="button">Save key</button>
+        <label>HERE key (free at platform.here.com):
+          <input id="hereKey" type="password" placeholder="paste key, stays on this device" autocomplete="off">
+        </label>
+        <button id="saveKeyBtn" type="button">Save keys</button>
         <p id="liveStatus" class="muted small"></p>
       </details>
     </section>
 
     <footer class="small muted">
       <div class="legend"><span>Light</span><i></i><span>Heavy</span></div>
-      Map data © OpenStreetMap contributors. Heat is a model: places × time of day × your logs × TomTom (if key set).
+      Map data © OpenStreetMap contributors. Heat is a model: places × time of day × your logs × Google live trip times (if key set). HERE lines are shown separately.
     </footer>
   </aside>
   <main id="map"></main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
-  <script src="hotspots.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="hotspots.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

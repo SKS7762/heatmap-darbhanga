@@ -97,3 +97,11 @@ a { color: #1d4ed8; }
 .ob-g { color: #2e9d5b; font-weight: 700; }
 .ob-r { color: #d1495b; font-weight: 700; }
 .ob-go { width: 100%; background: #1d4ed8 !important; color: #fff; border-color: #1d4ed8; font-weight: 600; padding: 12px !important; margin-top: 6px; }
+
+/* live trip times (Google) */
+#tripList { list-style: none; margin: 0; padding: 0; }
+#tripList li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid #eef0f4; cursor: pointer; font-size: 13px; }
+#tripList li:hover .tr-name { text-decoration: underline; }
+#tripList .tr-time { white-space: nowrap; }
+.live-line { font-size: 12px; margin: 2px 0; }
+.g-attr { font-weight: 600; color: #5f6368; }
